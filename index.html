@@ -19,7 +19,7 @@
         .error { background: #fff3cd; color: #856404; border: 2px solid #856404; font-size: 1rem; text-align: left; }
         button { width: 100%; padding: 18px; font-size: 1.2rem; font-weight: bold; background: #0984e3; color: white; border: none; border-radius: 12px; cursor: pointer; }
         button:disabled { background: #b2bec3; }
-        .debug-log { background: #333; color: #00ff00; padding: 10px; border-radius: 10px; font-family: monospace; font-size: 0.9rem; text-align: left; margin-top: 15px; word-break: break-all; }
+        .debug-log { background: #333; color: #00ff00; padding: 10px; border-radius: 10px; font-family: monospace; font-size: 0.85rem; text-align: left; margin-top: 15px; word-break: break-all; white-space: pre-wrap; max-height: 200px; overflow-y: auto; }
     </style>
 </head>
 <body>
@@ -47,7 +47,23 @@
         window.speechSynthesis.speak(msg);
     }
 
-    // 에러 종류에 맞는 한국어 메시지로 변환
+    // 화면에 원본 에러를 그대로 찍어서 보여줌 (디버깅용)
+    function logRaw(label, e) {
+        const debugDiv = document.getElementById("debug-log");
+        let detail = "";
+        try {
+            detail = JSON.stringify(e, Object.getOwnPropertyNames(e));
+        } catch (jsonErr) {
+            detail = String(e);
+        }
+        debugDiv.innerText =
+            "🐞 " + label + "\n" +
+            "name: " + (e && e.name) + "\n" +
+            "message: " + (e && e.message) + "\n" +
+            "raw: " + detail;
+        console.error(label, e);
+    }
+
     function getErrorMessage(e) {
         const name = e && e.name ? e.name : "";
         if (name === "NotAllowedError" || name === "PermissionDeniedError") {
@@ -60,12 +76,12 @@
             return "다른 앱이 카메라를 사용 중일 수 있습니다. 다른 카메라 앱을 종료하고 다시 시도해주세요.";
         }
         if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
-            return "요청한 카메라(전면)를 찾지 못했습니다. 후면 카메라로 재시도합니다.";
+            return "요청한 카메라(전면)를 찾지 못했습니다.";
         }
         if (location.protocol !== "https:" && location.hostname !== "localhost") {
             return "카메라는 HTTPS 주소에서만 동작합니다. 현재 주소: " + location.protocol;
         }
-        return (e && e.message) ? e.message : "알 수 없는 오류가 발생했습니다.";
+        return "알 수 없는 오류입니다. 아래 디버그 로그를 확인해주세요.";
     }
 
     function showError(msg) {
@@ -81,7 +97,6 @@
         btn.disabled = true;
         btn.innerText = "시스템 작동 중...";
 
-        // 1) HTTPS 체크 먼저 (모바일에서 가장 흔한 원인)
         if (location.protocol !== "https:" && location.hostname !== "localhost") {
             showError("카메라 사용을 위해 HTTPS 주소로 접속해주세요. (현재: " + location.protocol + "//" + location.hostname + ")");
             btn.disabled = false;
@@ -89,7 +104,6 @@
             return;
         }
 
-        // 2) 브라우저 지원 여부 체크
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             showError("이 브라우저는 카메라 기능을 지원하지 않습니다.");
             btn.disabled = false;
@@ -100,20 +114,21 @@
         try {
             model = await tmImage.load(URL + "model.json", URL + "metadata.json");
         } catch (e) {
-            showError("AI 모델을 불러오지 못했습니다: " + (e.message || e));
+            logRaw("모델 로드 실패", e);
+            showError("AI 모델을 불러오지 못했습니다.");
             btn.disabled = false;
             btn.innerText = "AI 탐지 시작";
             return;
         }
 
-        // 3) 전면 카메라 시도 -> 실패하면 후면/기본 카메라로 재시도 (모바일 fallback)
         try {
             webcam = await setupWebcam("user");
         } catch (e1) {
-            console.warn("전면 카메라 실패, 기본 카메라로 재시도:", e1);
+            logRaw("전면 카메라 setup 실패, 기본 카메라 재시도", e1);
             try {
-                webcam = await setupWebcam(null); // facingMode 지정 없이 기본 카메라 사용
+                webcam = await setupWebcam(null);
             } catch (e2) {
+                logRaw("기본 카메라 setup도 실패", e2);
                 showError(getErrorMessage(e2));
                 btn.disabled = false;
                 btn.innerText = "AI 탐지 시작";
@@ -121,7 +136,6 @@
             }
         }
 
-        // 화면에 카메라 출력 (중복 방지)
         const container = document.getElementById("webcam-container");
         container.innerHTML = "";
         container.appendChild(webcam.canvas);
@@ -137,7 +151,6 @@
         const options = facingMode ? { facingMode: facingMode } : {};
         await cam.setup(options);
 
-        // iOS Safari 대응: 내부 video 요소에 playsinline/muted 강제 설정
         if (cam.webcam) {
             cam.webcam.setAttribute("playsinline", "true");
             cam.webcam.setAttribute("muted", "true");
