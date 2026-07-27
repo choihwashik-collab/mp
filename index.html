@@ -9,14 +9,17 @@
     <style>
         body { font-family: 'Pretendard', sans-serif; text-align: center; background: #f8f9fa; margin: 0; padding: 20px; }
         .app-card { max-width: 450px; margin: 0 auto; background: white; border-radius: 20px; padding: 25px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
-        #webcam-container { width: 100%; border-radius: 15px; overflow: hidden; transform: rotateY(180deg); background: #000; margin-bottom: 20px; }
+        #webcam-container { width: 100%; border-radius: 15px; overflow: hidden; transform: rotateY(180deg); background: #000; margin-bottom: 20px; min-height: 200px; }
         canvas { width: 100% !important; height: auto !important; }
+        video { width: 100% !important; height: auto !important; }
         .status-box { padding: 20px; border-radius: 15px; font-size: 1.4rem; font-weight: bold; margin-bottom: 20px; }
         .on { background: #e3f9e5; color: #1f9d55; border: 2px solid #1f9d55; }
         .off { background: #fff0f0; color: #e74c3c; border: 2px solid #e74c3c; }
         .wait { background: #f1f3f5; color: #868e96; }
+        .error { background: #fff3cd; color: #856404; border: 2px solid #856404; font-size: 1rem; text-align: left; }
         button { width: 100%; padding: 18px; font-size: 1.2rem; font-weight: bold; background: #0984e3; color: white; border: none; border-radius: 12px; cursor: pointer; }
-        .debug-log { background: #333; color: #00ff00; padding: 10px; border-radius: 10px; font-family: monospace; font-size: 0.9rem; text-align: left; margin-top: 15px; }
+        button:disabled { background: #b2bec3; }
+        .debug-log { background: #333; color: #00ff00; padding: 10px; border-radius: 10px; font-family: monospace; font-size: 0.9rem; text-align: left; margin-top: 15px; word-break: break-all; }
     </style>
 </head>
 <body>
@@ -36,40 +39,113 @@
     let model, webcam;
     let isRunning = false;
 
-    // 음성 안내 함수 (이전 음성을 즉시 취소하고 새로 말함)
     function speak(text) {
-        window.speechSynthesis.cancel(); // 겹침 방지
+        window.speechSynthesis.cancel();
         const msg = new SpeechSynthesisUtterance(text);
         msg.lang = 'ko-KR';
-        msg.rate = 1.1; // 약간 빠르게 설정
+        msg.rate = 1.1;
         window.speechSynthesis.speak(msg);
     }
 
+    // 에러 종류에 맞는 한국어 메시지로 변환
+    function getErrorMessage(e) {
+        const name = e && e.name ? e.name : "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+            return "카메라 권한이 거부되었습니다. 브라우저 설정에서 이 사이트의 카메라 권한을 허용해주세요.";
+        }
+        if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+            return "사용 가능한 카메라를 찾을 수 없습니다.";
+        }
+        if (name === "NotReadableError" || name === "TrackStartError") {
+            return "다른 앱이 카메라를 사용 중일 수 있습니다. 다른 카메라 앱을 종료하고 다시 시도해주세요.";
+        }
+        if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+            return "요청한 카메라(전면)를 찾지 못했습니다. 후면 카메라로 재시도합니다.";
+        }
+        if (location.protocol !== "https:" && location.hostname !== "localhost") {
+            return "카메라는 HTTPS 주소에서만 동작합니다. 현재 주소: " + location.protocol;
+        }
+        return (e && e.message) ? e.message : "알 수 없는 오류가 발생했습니다.";
+    }
+
+    function showError(msg) {
+        const statusDiv = document.getElementById("status-display");
+        statusDiv.innerText = "⚠️ " + msg;
+        statusDiv.className = "status-box error";
+    }
+
     async function init() {
-        if (isRunning) return; // 이미 실행 중이면 중복 실행 방지
-        
+        if (isRunning) return;
+
         const btn = document.getElementById("start-btn");
         btn.disabled = true;
         btn.innerText = "시스템 작동 중...";
 
+        // 1) HTTPS 체크 먼저 (모바일에서 가장 흔한 원인)
+        if (location.protocol !== "https:" && location.hostname !== "localhost") {
+            showError("카메라 사용을 위해 HTTPS 주소로 접속해주세요. (현재: " + location.protocol + "//" + location.hostname + ")");
+            btn.disabled = false;
+            btn.innerText = "AI 탐지 시작";
+            return;
+        }
+
+        // 2) 브라우저 지원 여부 체크
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            showError("이 브라우저는 카메라 기능을 지원하지 않습니다.");
+            btn.disabled = false;
+            btn.innerText = "AI 탐지 시작";
+            return;
+        }
+
         try {
             model = await tmImage.load(URL + "model.json", URL + "metadata.json");
-            
-            webcam = new tmImage.Webcam(400, 400, true);
-            await webcam.setup({ facingMode: "user" });
-            await webcam.play();
-            
-            // 핵심: 기존 화면을 비우고 하나만 추가하여 중복 방지
-            const container = document.getElementById("webcam-container");
-            container.innerHTML = ""; 
-            container.appendChild(webcam.canvas);
-            
-            isRunning = true;
-            window.requestAnimationFrame(loop);
         } catch (e) {
-            alert("카메라 연결 오류!");
+            showError("AI 모델을 불러오지 못했습니다: " + (e.message || e));
             btn.disabled = false;
+            btn.innerText = "AI 탐지 시작";
+            return;
         }
+
+        // 3) 전면 카메라 시도 -> 실패하면 후면/기본 카메라로 재시도 (모바일 fallback)
+        try {
+            webcam = await setupWebcam("user");
+        } catch (e1) {
+            console.warn("전면 카메라 실패, 기본 카메라로 재시도:", e1);
+            try {
+                webcam = await setupWebcam(null); // facingMode 지정 없이 기본 카메라 사용
+            } catch (e2) {
+                showError(getErrorMessage(e2));
+                btn.disabled = false;
+                btn.innerText = "AI 탐지 시작";
+                return;
+            }
+        }
+
+        // 화면에 카메라 출력 (중복 방지)
+        const container = document.getElementById("webcam-container");
+        container.innerHTML = "";
+        container.appendChild(webcam.canvas);
+
+        isRunning = true;
+        document.getElementById("status-display").className = "status-box wait";
+        document.getElementById("status-display").innerText = "인식 중...";
+        window.requestAnimationFrame(loop);
+    }
+
+    async function setupWebcam(facingMode) {
+        const cam = new tmImage.Webcam(400, 400, true);
+        const options = facingMode ? { facingMode: facingMode } : {};
+        await cam.setup(options);
+
+        // iOS Safari 대응: 내부 video 요소에 playsinline/muted 강제 설정
+        if (cam.webcam) {
+            cam.webcam.setAttribute("playsinline", "true");
+            cam.webcam.setAttribute("muted", "true");
+            cam.webcam.muted = true;
+        }
+
+        await cam.play();
+        return cam;
     }
 
     async function loop() {
@@ -98,13 +174,10 @@
         }
         debugDiv.innerHTML = debugText;
 
-        // 80% 이상의 확신이 있을 때 작동
         if (topProb > 0.8) {
-            // 사용자님의 모델 클래스 이름 '마스크'와 '노마스크'에 맞게 수정됨
             if (topClass === "마스크") {
                 statusDiv.innerText = "✅ 환영합니다!";
                 statusDiv.className = "status-box on";
-                // 말하기가 진행 중이지 않을 때만 실행하여 무한 반복
                 if (!window.speechSynthesis.speaking) speak("환영합니다");
             } else if (topClass === "노마스크") {
                 statusDiv.innerText = "❌ 마스크를 써주세요!";
